@@ -6,6 +6,7 @@ import sys
 import json
 import subprocess
 import re
+import shutil
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass
@@ -111,6 +112,10 @@ TRANSLATIONS = {
         'cannot_open_folder': 'Cannot open folder',
         'best_available': 'Best quality available',
         'and_more': 'and {count} more tags',
+        'ffmpeg_missing': 'FFmpeg is not installed on this system.',
+        'ffmpeg_install': 'Install FFmpeg to unlock full quality downloads and audio extraction.',
+        'ffmpeg_progressive': 'Falling back to single stream download without merging.',
+        'ffmpeg_audio_block': 'Audio extraction requires FFmpeg. Please install it before continuing.',
     },
     'fr': {
         'header': 'TELECHARGEUR YOUTUBE',
@@ -206,6 +211,10 @@ TRANSLATIONS = {
         'cannot_open_folder': 'Impossible d\'ouvrir le dossier',
         'best_available': 'Meilleure qualite disponible',
         'and_more': 'et {count} autres tags',
+        'ffmpeg_missing': 'FFmpeg n\'est pas installe sur ce systeme.',
+        'ffmpeg_install': 'Installez FFmpeg pour debloquer les meilleures qualites et l\'extraction audio.',
+        'ffmpeg_progressive': 'Passage en telechargement flux unique sans fusion.',
+        'ffmpeg_audio_block': 'L\'extraction audio necessite FFmpeg. Installez-le avant de continuer.',
     }
 }
 
@@ -216,12 +225,12 @@ class MediaType(Enum):
 
 
 class VideoQuality(Enum):
-    SD_480 = ("480p", "bestvideo[height<=480]+bestaudio/best[height<=480]")
-    HD_720 = ("720p", "bestvideo[height<=720]+bestaudio/best[height<=720]")
-    FULL_HD_1080 = ("1080p", "bestvideo[height<=1080]+bestaudio/best[height<=1080]")
-    QHD_1440 = ("1440p", "bestvideo[height<=1440]+bestaudio/best[height<=1440]")
-    UHD_4K = ("4K", "bestvideo[height<=2160]+bestaudio/best[height<=2160]")
-    BEST = ("best_available", "bestvideo+bestaudio/best")
+    SD_480 = ("480p", "bestvideo[height<=480]+bestaudio/best[height<=480]", "best[height<=480]")
+    HD_720 = ("720p", "bestvideo[height<=720]+bestaudio/best[height<=720]", "best[height<=720]")
+    FULL_HD_1080 = ("1080p", "bestvideo[height<=1080]+bestaudio/best[height<=1080]", "best[height<=1080]")
+    QHD_1440 = ("1440p", "bestvideo[height<=1440]+bestaudio/best[height<=1440]", "best[height<=1440]")
+    UHD_4K = ("4K", "bestvideo[height<=2160]+bestaudio/best[height<=2160]", "best[height<=2160]")
+    BEST = ("best_available", "bestvideo+bestaudio/best", "best")
 
 
 class AudioQuality(Enum):
@@ -367,6 +376,8 @@ class DownloadManager:
         self.download_directory.mkdir(exist_ok=True, parents=True)
         self.config_file = Path.cwd() / "downloader_config.json"
         self.t = translator
+        self.ffmpeg_available = self.detect_ffmpeg()
+        self.ffmpeg_notice_shown = False
         self.load_config()
     
     def load_config(self) -> None:
@@ -382,6 +393,9 @@ class DownloadManager:
             except Exception:
                 pass
     
+    def detect_ffmpeg(self) -> bool:
+        return shutil.which('ffmpeg') is not None
+
     def save_config(self, language: Optional[str] = None) -> None:
         try:
             config = {
@@ -451,10 +465,9 @@ class DownloadManager:
         cmd = ['yt-dlp']
         
         if config.media_type == MediaType.VIDEO:
-            cmd.extend([
-                '-f', config.quality,
-                '--merge-output-format', config.format
-            ])
+            cmd.extend(['-f', config.quality])
+            if self.ffmpeg_available:
+                cmd.extend(['--merge-output-format', config.format])
         else:
             cmd.extend([
                 '-x',
@@ -571,15 +584,26 @@ class Application:
         choice = self.ui.get_input(self.translator.t('choose_quality'), list(quality_options.keys()))
         
         quality_map = {
-            '1': VideoQuality.SD_480.value[1],
-            '2': VideoQuality.HD_720.value[1],
-            '3': VideoQuality.FULL_HD_1080.value[1],
-            '4': VideoQuality.QHD_1440.value[1],
-            '5': VideoQuality.UHD_4K.value[1],
-            '6': VideoQuality.BEST.value[1]
+            '1': VideoQuality.SD_480,
+            '2': VideoQuality.HD_720,
+            '3': VideoQuality.FULL_HD_1080,
+            '4': VideoQuality.QHD_1440,
+            '5': VideoQuality.UHD_4K,
+            '6': VideoQuality.BEST
         }
         
-        return quality_map[choice], quality_options[choice]
+        selected_quality = quality_map[choice]
+        if self.download_manager.ffmpeg_available:
+            quality_value = selected_quality.value[1]
+        else:
+            if not self.download_manager.ffmpeg_notice_shown:
+                self.ui.print_error(self.translator.t('ffmpeg_missing'))
+                self.ui.print_info(self.translator.t('ffmpeg_install'))
+                self.ui.print_info(self.translator.t('ffmpeg_progressive'))
+                self.download_manager.ffmpeg_notice_shown = True
+            quality_value = selected_quality.value[2]
+        
+        return quality_value, quality_options[choice]
     
     def select_video_format(self) -> str:
         self.ui.print_section_title(self.translator.t('video_format'))
@@ -716,6 +740,12 @@ class Application:
     def handle_audio_download(self) -> None:
         url = self.get_url_from_user()
         if not url:
+            return
+
+        if not self.download_manager.ffmpeg_available:
+            self.ui.print_error(self.translator.t('ffmpeg_missing'))
+            self.ui.print_info(self.translator.t('ffmpeg_install'))
+            self.ui.print_info(self.translator.t('ffmpeg_audio_block'))
             return
         
         quality, quality_name = self.select_audio_quality()
